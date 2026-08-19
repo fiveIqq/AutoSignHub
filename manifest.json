@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "AutoSign Hub",
+  "version": "1.0.0",
+  "description": "多站点自动签到：支持 new-api / Veloera / VoAPI / AnyRouter 等中转站，单站签到与一键全签，每日定时。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "src/popup/popup.html",
+    "default_title": "AutoSign Hub"
+  },
+  "options_page": "src/options/options.html",
+  "background": {
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
+  },
+  "permissions": ["storage", "alarms", "scripting", "tabs", "notifications"],
+  "optional_host_permissions": ["*://*/*"],
+  "minimum_chrome_version": "116"
+}

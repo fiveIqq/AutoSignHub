@@ -1,0 +1,17 @@
+{
+  "name": "autosign-hub",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Chrome extension: multi-site check-in for AI API relay stations.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fiveIqq/AutoSignHub.git"
+  },
+  "scripts": {
+    "icons": "node tools/make-icons.cjs",
+    "test": "node tests/run.mjs",
+    "validate": "node tools/validate-manifest.mjs"
+  }
+}

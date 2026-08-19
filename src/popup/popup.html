@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>AutoSign Hub</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <div class="brand">
+        <img src="../../icons/icon48.png" alt="" width="20" height="20" />
+        <span>AutoSign Hub</span>
+      </div>
+      <button id="btn-options" class="icon-btn" title="设置" aria-label="设置">⚙</button>
+    </header>
+
+    <div class="actions">
+      <button id="btn-all" class="primary">一键签到</button>
+      <button id="btn-refresh" class="ghost" title="刷新所有站点余额">刷新余额</button>
+    </div>
+
+    <div id="progress" class="progress" hidden>
+      <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+      <span id="progress-text" class="progress-text" aria-live="polite"></span>
+    </div>
+
+    <ul id="list" class="list" aria-label="站点列表"></ul>
+
+    <p id="empty" class="empty" hidden>
+      还没有添加站点。<button id="btn-add" class="link">去添加</button>
+    </p>
+
+    <footer class="foot">
+      <span id="next-run"></span>
+    </footer>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

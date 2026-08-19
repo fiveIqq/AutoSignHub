@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>AutoSign Hub 设置</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <h1><img src="../../icons/icon48.png" alt="" width="24" height="24" />AutoSign Hub 设置</h1>
+      <p class="tagline">添加中转站后，插件图标弹窗里会出现单站签到按钮和一键签到。</p>
+
+      <!-- ---------------------------------------------------------- add site -->
+      <section class="card">
+        <h2 id="form-title">添加站点</h2>
+
+        <div class="row-inline">
+          <div>
+            <label for="f-origin">站点地址</label>
+            <input id="f-origin" type="url" placeholder="https://api.example.com" autocomplete="off" />
+          </div>
+          <button id="btn-detect" class="primary">授权并检测</button>
+        </div>
+        <p class="hint">
+          先在浏览器里登录该站点，再点检测。插件会申请这一个域名的访问权限，并自动识别站点类型和你的用户 ID。
+        </p>
+
+        <div id="detect-note" class="note" hidden></div>
+
+        <div class="grid two" style="margin-top: 14px">
+          <div>
+            <label for="f-name">显示名称</label>
+            <input id="f-name" type="text" placeholder="留空则用域名" />
+          </div>
+          <div>
+            <label for="f-preset">站点类型</label>
+            <select id="f-preset"></select>
+          </div>
+        </div>
+        <p id="preset-hint" class="hint"></p>
+
+        <div class="grid three" style="margin-top: 12px">
+          <div>
+            <label for="f-mode">签到方式</label>
+            <select id="f-mode">
+              <option value="auto">自动（推荐，逐级降级）</option>
+              <option value="token">仅 access token</option>
+              <option value="cookie">仅后台 cookie 请求</option>
+              <option value="inpage">仅页内接口请求</option>
+              <option value="dom">仅页面点击按钮</option>
+            </select>
+          </div>
+          <div>
+            <label for="f-userid">用户 ID</label>
+            <input id="f-userid" type="text" placeholder="检测后自动填入" />
+          </div>
+          <div>
+            <label for="f-quota">额度换算（每 $1 对应）</label>
+            <input id="f-quota" type="number" min="0" step="1" placeholder="500000" />
+          </div>
+        </div>
+
+        <details id="advanced">
+          <summary>高级：自定义接口与选择器</summary>
+          <div class="grid three">
+            <div>
+              <label for="f-signpath">签到接口路径</label>
+              <input id="f-signpath" type="text" placeholder="/api/user/checkin" />
+            </div>
+            <div>
+              <label for="f-signmethod">请求方法</label>
+              <select id="f-signmethod">
+                <option value="">跟随预设</option>
+                <option value="POST">POST</option>
+                <option value="GET">GET</option>
+              </select>
+            </div>
+            <div>
+              <label for="f-selfpath">用户信息接口</label>
+              <input id="f-selfpath" type="text" placeholder="/api/user/self" />
+            </div>
+          </div>
+          <div class="grid two" style="margin-top: 12px">
+            <div>
+              <label for="f-signbody">请求体（留空跟随预设）</label>
+              <textarea id="f-signbody" placeholder="{}"></textarea>
+            </div>
+            <div>
+              <label for="f-headers">额外请求头（每行 Name: Value）</label>
+              <textarea id="f-headers" placeholder="X-Custom: abc"></textarea>
+            </div>
+          </div>
+          <div class="grid two" style="margin-top: 12px">
+            <div>
+              <label for="f-dompaths">页面点击模式：候选页面路径（每行一个）</label>
+              <textarea id="f-dompaths" placeholder="/console&#10;/panel"></textarea>
+            </div>
+            <div>
+              <label for="f-domsel">按钮 CSS 选择器（每行一个，可留空靠文字匹配）</label>
+              <textarea id="f-domsel" placeholder="button#checkin"></textarea>
+            </div>
+          </div>
+          <div style="margin-top: 12px">
+            <label for="f-domtext">按钮文字关键词（每行一个）</label>
+            <textarea id="f-domtext" placeholder="签到&#10;check in"></textarea>
+          </div>
+        </details>
+
+        <div style="margin-top: 16px; display: flex; gap: 8px; align-items: center">
+          <button id="btn-save" class="primary">保存站点</button>
+          <button id="btn-cancel" hidden>取消编辑</button>
+          <button id="btn-test">测试签到</button>
+          <button id="btn-token">生成并保存 token</button>
+        </div>
+        <div id="form-note" class="note" hidden></div>
+      </section>
+
+      <!-- -------------------------------------------------------- site list -->
+      <section class="card">
+        <div class="head-row">
+          <h2>已添加的站点</h2>
+          <span class="hint" id="site-count"></span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 22px"></th>
+              <th>站点</th>
+              <th style="width: 92px">类型</th>
+              <th style="width: 78px">余额</th>
+              <th style="width: 86px">今日</th>
+              <th style="width: 54px">启用</th>
+              <th style="width: 128px"></th>
+            </tr>
+          </thead>
+          <tbody id="site-body"></tbody>
+        </table>
+        <p class="hint">拖动左侧手柄可以调整顺序，顺序会同步到弹窗列表。</p>
+      </section>
+
+      <!-- ---------------------------------------------------------- settings -->
+      <section class="card">
+        <h2>自动签到</h2>
+        <div class="check">
+          <input id="s-auto" type="checkbox" />
+          <label for="s-auto">每日定时自动签到（漏签会在下次打开浏览器时补签）</label>
+        </div>
+        <div class="grid three" style="margin-top: 12px">
+          <div>
+            <label for="s-time">每日执行时间</label>
+            <input id="s-time" type="time" />
+          </div>
+          <div>
+            <label for="s-conc">并发数（接口模式）</label>
+            <input id="s-conc" type="number" min="1" max="8" step="1" />
+          </div>
+          <div>
+            <label for="s-timeout">单次超时（毫秒）</label>
+            <input id="s-timeout" type="number" min="5000" max="120000" step="1000" />
+          </div>
+        </div>
+        <div class="check" style="margin-top: 12px">
+          <input id="s-notify" type="checkbox" />
+          <label for="s-notify">签到完成后发送系统通知</label>
+        </div>
+        <div class="check" style="margin-top: 8px">
+          <input id="s-tokens" type="checkbox" />
+          <label for="s-tokens">允许保存 access token</label>
+        </div>
+        <p class="hint">
+          token 以明文存在 chrome.storage.local，任何能读取你 Chrome 配置目录的程序都能拿到。
+          关掉这一项更安全，代价是必须保持站点登录态，且签到时通常需要短暂打开标签页。
+        </p>
+        <div id="next-run" class="note" hidden></div>
+      </section>
+
+      <!-- -------------------------------------------------------------- logs -->
+      <section class="card">
+        <div class="head-row">
+          <h2>签到日志</h2>
+          <div>
+            <button id="btn-log-refresh" class="sm">刷新</button>
+            <button id="btn-log-clear" class="sm danger">清空</button>
+          </div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 108px">时间</th>
+              <th style="width: 150px">站点</th>
+              <th style="width: 90px">结果</th>
+              <th style="width: 62px">方式</th>
+              <th>详情</th>
+            </tr>
+          </thead>
+          <tbody id="log-body"></tbody>
+        </table>
+      </section>
+    </div>
+
+    <div id="toast" class="toast" hidden role="status"></div>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

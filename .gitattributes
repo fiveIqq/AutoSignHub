@@ -1,0 +1,7 @@
+# Normalize line endings to LF in the repository, regardless of author platform.
+* text=auto eol=lf
+
+# Binary assets
+*.png binary
+*.crx binary
+*.zip binary
