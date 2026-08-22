@@ -3,8 +3,9 @@
 import { getSites, getSettings, getState, setState, patchSite, today } from "../core/storage.js";
 import { signSite, refreshBalance, STATUS, STATUS_LABEL } from "../core/signer.js";
 import { detectSite } from "../core/detector.js";
-import { bgFetch, buildHeaders } from "../core/http.js";
+import { bgFetch, buildHeaders, CAPTCHA_STATUSES } from "../core/http.js";
 import { resolveConfig } from "../core/presets.js";
+import { log } from "../core/debug.js";
 
 const ALARM_DAILY = "autosign-daily";
 
@@ -84,6 +85,19 @@ async function mapLimited(items, limit, fn) {
   return out;
 }
 
+async function notify(title, message) {
+  try {
+    await chrome.notifications.create({
+      type: "basic",
+      iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+      title,
+      message,
+    });
+  } catch {
+    /* notifications can be blocked at the OS level */
+  }
+}
+
 async function notifySummary(results, trigger) {
   const s = await getSettings();
   if (!s.notify) return;
@@ -93,20 +107,28 @@ async function notifySummary(results, trigger) {
     else if (r.status === STATUS.ALREADY) tally.already++;
     else tally.fail++;
   }
-  const failed = results.filter((r) => r.status !== STATUS.SUCCESS && r.status !== STATUS.ALREADY);
+  // Sites still waiting on the user get their own notification: burying "go
+  // click three boxes" inside a failure tally is how people miss it.
+  const waiting = results.filter((r) => CAPTCHA_STATUSES.has(r.status));
+  const failed = results.filter(
+    (r) => r.status !== STATUS.SUCCESS && r.status !== STATUS.ALREADY && !CAPTCHA_STATUSES.has(r.status)
+  );
+
   const lines = [`成功 ${tally.ok} · 已签 ${tally.already} · 失败 ${tally.fail}`];
   for (const f of failed.slice(0, 4)) {
     lines.push(`· ${f.name}：${STATUS_LABEL[f.status] || f.status}`);
   }
-  try {
-    await chrome.notifications.create({
-      type: "basic",
-      iconUrl: chrome.runtime.getURL("icons/icon128.png"),
-      title: trigger === "manual" ? "AutoSign Hub 签到完成" : "AutoSign Hub 定时签到完成",
-      message: lines.join("\n"),
-    });
-  } catch {
-    /* notifications can be blocked at the OS level */
+  await notify(
+    trigger === "manual" ? "AutoSign Hub 签到完成" : "AutoSign Hub 定时签到完成",
+    lines.join("\n")
+  );
+
+  if (waiting.length) {
+    const w = [`${waiting.length} 个站点在等你操作：`];
+    for (const x of waiting.slice(0, 5)) {
+      w.push(`· ${x.name}：${STATUS_LABEL[x.status] || x.status}`);
+    }
+    await notify("AutoSign Hub 需要你点一下", w.join("\n"));
   }
 }
 
@@ -118,6 +140,21 @@ async function runAll({ trigger = "manual", force = false, siteIds = null } = {}
     let sites = (await getSites()).filter((s) => s.enabled && s.origin);
     if (siteIds) sites = sites.filter((s) => siteIds.includes(s.id));
 
+    // Order: fully automatic first, then one-click captchas, then the ones that
+    // need real work. Tab operations are serialized globally, so this means the
+    // automatic sites are all done before anything asks for your attention, and
+    // the sites that do need you come up back to back rather than scattered.
+    const rank = (s) => {
+      const k = s.challenge?.kind;
+      if (!k) return 0;
+      if (k === "checkbox") return 1;
+      if (k === "image" || k === "interstitial") return 2;
+      return 0;
+    };
+    sites = sites.map((s, i) => ({ s, i })).sort((a, b) => rank(a.s) - rank(b.s) || a.i - b.i).map((x) => x.s);
+    const needsMe = sites.filter((s) => rank(s) > 0).length;
+    if (needsMe) log(`${needsMe} 个站点已知需要人工，已排到最后`);
+
     await setState({ running: true });
     broadcast({ type: "run:start", total: sites.length });
 
@@ -126,7 +163,11 @@ async function runAll({ trigger = "manual", force = false, siteIds = null } = {}
       broadcast({ type: "run:site:start", siteId: site.id });
       let r;
       try {
-        r = await signSite(site, { timeoutMs: settings.timeoutMs, force });
+        r = await signSite(site, {
+          timeoutMs: settings.timeoutMs,
+          solveTimeoutMs: settings.solveTimeoutMs,
+          force,
+        });
       } catch (e) {
         r = {
           siteId: site.id,
@@ -179,7 +220,11 @@ const handlers = {
     const settings = await getSettings();
     startKeepAlive(); // a DOM-mode single check-in can also outlast the idle timer
     try {
-      const r = await signSite(site, { timeoutMs: settings.timeoutMs, force: force !== false });
+      const r = await signSite(site, {
+        timeoutMs: settings.timeoutMs,
+        solveTimeoutMs: settings.solveTimeoutMs,
+        force: force !== false,
+      });
       if (r.status === STATUS.SUCCESS) {
         try {
           await refreshBalance(site);

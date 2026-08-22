@@ -29,7 +29,20 @@ export const USER_ID_HEADERS = [
 // Where the check-in button lives and how to recognise it, for DOM mode.
 // Tried in order, so put the likeliest first — each miss costs a page load.
 const NEW_API_DOM = {
-  paths: ["/console", "/panel", "/", "/profile", "/panel/profile", "/console/profile"],
+  // Personal-centre routes first: that is where forks actually put the check-in
+  // panel. /console/personal is confirmed in the wild (jianzhile.vip); plain
+  // /console is usually just the dashboard and has no check-in button.
+  paths: [
+    "/console/personal",
+    "/panel/personal",
+    "/console",
+    "/panel",
+    "/",
+    "/profile",
+    "/console/profile",
+    "/panel/profile",
+    "/personal",
+  ],
   selectors: [
     "button#checkin",
     "button[data-testid='checkin']",

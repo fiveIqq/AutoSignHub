@@ -71,7 +71,12 @@ async function withTabNow(url, { timeoutMs = 20000, settleMs = 1200 }, work) {
         /* window may be gone */
       }
     };
-    return await work(tab.id, promote);
+    // Undo a promote(): used after the user clears a captcha and the check-in
+    // completes, so a solved tab does not linger.
+    const release = () => {
+      keepOpen = false;
+    };
+    return await work(tab.id, promote, release);
   } finally {
     if (!keepOpen) {
       try {

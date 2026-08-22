@@ -159,6 +159,16 @@
             <input id="s-timeout" type="number" min="5000" max="120000" step="1000" />
           </div>
         </div>
+        <div class="grid two" style="margin-top: 12px">
+          <div>
+            <label for="s-solve">等你完成验证的时长（秒）</label>
+            <input id="s-solve" type="number" min="15" max="600" step="15" />
+          </div>
+        </div>
+        <p class="hint">
+          遇到只需勾选的人机验证时，插件会把标签页切到前台等你点。你点完之后它会自己把签到做完，
+          不用你再点一次签到按钮。超过这个时长没等到就跳过，标签页留着不关。
+        </p>
         <div class="check" style="margin-top: 12px">
           <input id="s-notify" type="checkbox" />
           <label for="s-notify">签到完成后发送系统通知</label>

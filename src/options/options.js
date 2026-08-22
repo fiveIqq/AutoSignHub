@@ -5,7 +5,7 @@ import {
 import { PRESETS, PRESET_ORDER, getPreset } from "../core/presets.js";
 import { STATUS_LABEL } from "../core/http.js";
 import { getLogs, clearLogs } from "../core/logger.js";
-import { badgeFor, formatQuota, hostOf, formatClock } from "../core/format.js";
+import { badgeFor, formatQuota, hostOf, formatClock, challengeLabel } from "../core/format.js";
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
@@ -279,6 +279,17 @@ function renderSiteRow(site, tbody) {
     m.textContent = site.mode;
     tdType.append(m);
   }
+  // Confirmed-captcha marker, with what was actually observed in the tooltip.
+  const ch = challengeLabel(site.challenge);
+  if (ch) {
+    const tag = document.createElement("div");
+    tag.className = "badge " + ch.cls;
+    tag.style.marginTop = "3px";
+    tag.textContent = ch.manual ? ch.text + " 需手动" : ch.text + " 需你点";
+    const when = site.challenge?.at ? `，${formatClock(site.challenge.at)}` : "";
+    tag.title = `上次签到时遇到：${ch.detail || ch.text}${when}。签到成功一次后此标记会自动清除。`;
+    tdType.append(tag);
+  }
 
   const tdBal = document.createElement("td");
   tdBal.textContent = site.balance ? formatQuota(site.balance.quota, site.quotaPerUnit) : "—";
@@ -403,6 +414,7 @@ async function loadSettings() {
   $("s-time").value = s.dailyTime;
   $("s-conc").value = s.concurrency;
   $("s-timeout").value = s.timeoutMs;
+  $("s-solve").value = Math.round(s.solveTimeoutMs / 1000);
   $("s-notify").checked = s.notify;
   $("s-tokens").checked = s.storeTokens;
   await showNextRun();
@@ -420,13 +432,16 @@ async function showNextRun() {
 async function saveSettingsFromForm() {
   const conc = Math.max(1, Math.min(8, parseInt($("s-conc").value, 10) || 3));
   const timeoutMs = Math.max(5000, Math.min(120000, parseInt($("s-timeout").value, 10) || 20000));
+  const solveSec = Math.max(15, Math.min(600, parseInt($("s-solve").value, 10) || 90));
   $("s-conc").value = conc;
   $("s-timeout").value = timeoutMs;
+  $("s-solve").value = solveSec;
   await setSettings({
     autoEnabled: $("s-auto").checked,
     dailyTime: $("s-time").value || "08:00",
     concurrency: conc,
     timeoutMs,
+    solveTimeoutMs: solveSec * 1000,
     notify: $("s-notify").checked,
     storeTokens: $("s-tokens").checked,
   });
@@ -435,7 +450,7 @@ async function saveSettingsFromForm() {
   toast("设置已保存");
 }
 
-for (const id of ["s-auto", "s-time", "s-conc", "s-timeout", "s-notify", "s-tokens"]) {
+for (const id of ["s-auto", "s-time", "s-conc", "s-timeout", "s-solve", "s-notify", "s-tokens"]) {
   $(id).addEventListener("change", saveSettingsFromForm);
 }
 
@@ -462,7 +477,9 @@ async function renderLogs() {
       l.siteName || "",
       STATUS_LABEL[l.status] || l.status || "",
       l.mode || "",
-      (l.reward ? `+${l.reward} · ` : "") + (l.message || ""),
+      (l.reward ? `+${l.reward} · ` : "") +
+        (l.challenge ? `[${l.challenge}] ` : "") +
+        (l.message || ""),
     ];
     cells.forEach((text, i) => {
       const td = document.createElement("td");

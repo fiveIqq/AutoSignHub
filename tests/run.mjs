@@ -32,13 +32,14 @@ function group(title) {
 // Bootstrap a chrome before any module import that might touch it.
 installChrome();
 
-const { normalizeSign, STATUS } = await import("../src/core/http.js");
+const { normalizeSign, STATUS, CAPTCHA_STATUSES } = await import("../src/core/http.js");
 const { resolveConfig, PRESETS } = await import("../src/core/presets.js");
 const { badgeFor, formatQuota } = await import("../src/core/format.js");
 const storage = await import("../src/core/storage.js");
 const { signSite, fetchSelf } = await import("../src/core/signer.js");
 const { detectSite } = await import("../src/core/detector.js");
 const { clickCheckin, readIdentity } = await import("../src/content/dom-sign.js");
+const { classifyChallenge, waitForSolve } = await import("../src/content/challenge.js");
 
 const NEW_API = { family: "new-api", rewardFields: ["quota_awarded", "quota"] };
 const VOAPI = { family: "voapi-v2", rewardFields: ["quota"] };
@@ -278,6 +279,306 @@ group("signer — transport ladder");
   }
 }
 
+group("signer — status pre-check (avoids needless captchas)");
+{
+  const NEW_API_STATUS = "GET /api/user/checkin";
+
+  // Already signed on the website by hand: must skip without any POST, and
+  // without opening a tab that would make the user clear a captcha.
+  {
+    const { site, state } = await setupSite({ accessToken: "t" });
+    installFetch(state, routerFor({
+      [NEW_API_STATUS]: requireAuth({ success: true, data: { enabled: true, stats: { checked_in_today: true, checkin_count: 4 } } }),
+      "POST /api/user/checkin": { status: 200, body: j({ success: true, message: "不该被调用" }) },
+    }));
+    const r = await signSite(site, { force: true });
+    eq(r.status, STATUS.ALREADY, "status route reported today as done");
+    eq(r.mode, "status", "reported the pre-check as the source");
+    ok(!state.requests.some((q) => q.method === "POST"), "never POSTed");
+    eq(state.createdTabs.length, 0, "opened no tab, so no captcha was triggered");
+    eq((await storage.getSite(site.id)).lastSignedDate, storage.today(), "recorded as signed");
+  }
+
+  // Not yet signed: pre-check must not block the real attempt.
+  {
+    const { site, state } = await setupSite({ accessToken: "t" });
+    installFetch(state, routerFor({
+      [NEW_API_STATUS]: requireAuth({ success: true, data: { enabled: true, stats: { checked_in_today: false } } }),
+      "POST /api/user/checkin": requireAuth({ success: true, message: "签到成功", data: { quota_awarded: 4200 } }),
+    }));
+    const r = await signSite(site, { force: true });
+    eq(r.status, STATUS.SUCCESS, "went on to sign");
+    eq(r.reward, 4200, "got the reward");
+  }
+
+  // Veloera's inverted field: can_check_in false means already signed.
+  {
+    const { site, state } = await setupSite({ presetId: "veloera", accessToken: "t" });
+    installFetch(state, routerFor({
+      "GET /api/user/check_in_status": requireAuth({ success: true, data: { can_check_in: false } }),
+      "POST /api/user/check_in": { status: 200, body: j({ success: true, message: "不该被调用" }) },
+    }));
+    const r = await signSite(site, { force: true });
+    eq(r.status, STATUS.ALREADY, "can_check_in:false read as already signed");
+    ok(!state.requests.some((q) => q.method === "POST"), "no POST issued");
+  }
+
+  // can_check_in true must fall through to signing.
+  {
+    const { site, state } = await setupSite({ presetId: "veloera", accessToken: "t" });
+    installFetch(state, routerFor({
+      "GET /api/user/check_in_status": requireAuth({ success: true, data: { can_check_in: true } }),
+      "POST /api/user/check_in": requireAuth({ success: true, message: "签到成功", data: { quota: 55 } }),
+    }));
+    const r = await signSite(site, { force: true });
+    eq(r.status, STATUS.SUCCESS, "can_check_in:true proceeds");
+  }
+
+  // A missing or broken status route must never block the attempt.
+  {
+    const { site, state } = await setupSite({ accessToken: "t" });
+    installFetch(state, routerFor({
+      "POST /api/user/checkin": requireAuth({ success: true, message: "签到成功", data: { quota_awarded: 7 } }),
+    }));
+    const r = await signSite(site, { force: true });
+    eq(r.status, STATUS.SUCCESS, "404 status route falls through to signing");
+  }
+  {
+    const { site, state } = await setupSite({ accessToken: "t" });
+    installFetch(state, routerFor({
+      [NEW_API_STATUS]: { status: 500, body: "boom" },
+      "POST /api/user/checkin": requireAuth({ success: true, message: "签到成功", data: { quota_awarded: 7 } }),
+    }));
+    const r = await signSite(site, { force: true });
+    eq(r.status, STATUS.SUCCESS, "broken status route falls through too");
+  }
+
+  // The pre-check itself must not be the thing that burns a check-in.
+  {
+    const { site, state } = await setupSite({ accessToken: "t" });
+    installFetch(state, routerFor({
+      [NEW_API_STATUS]: requireAuth({ success: true, data: { stats: { checked_in_today: true } } }),
+    }));
+    await signSite(site, { force: true });
+    ok(state.requests.every((q) => q.method === "GET"), "pre-check only ever GETs");
+  }
+
+  // Opting out is honoured.
+  {
+    const { site, state } = await setupSite({ accessToken: "t" });
+    installFetch(state, routerFor({
+      [NEW_API_STATUS]: requireAuth({ success: true, data: { stats: { checked_in_today: true } } }),
+      "POST /api/user/checkin": requireAuth({ success: true, message: "签到成功" }),
+    }));
+    const r = await signSite(site, { force: true, checkStatusFirst: false });
+    eq(r.status, STATUS.SUCCESS, "skipping the pre-check signs directly");
+    ok(state.requests.some((q) => q.method === "POST"), "and does POST");
+  }
+}
+
+group("signer — jianzhile.vip regression (real responses)");
+{
+  // Verbatim shapes observed on jianzhile.vip, a new-api fork that (a) puts the
+  // check-in panel at /console/personal, (b) refuses background requests, and
+  // (c) advertises captcha_enabled in its status route.
+  const STATUS_BODY = {
+    success: true,
+    data: {
+      captcha_enabled: true,
+      enabled: true,
+      max_quota: 5000000,
+      min_quota: 5000000,
+      stats: { checked_in_today: false, checkin_count: 5 },
+    },
+  };
+
+  // captcha_enabled:true must skip the HTTP ladder entirely.
+  {
+    const { site, state } = await setupSite({
+      dom: { paths: ["/console/personal"], selectors: [], textPatterns: ["签到"] },
+    });
+    installFetch(state, routerFor({
+      "GET /api/user/checkin": requireAuth(STATUS_BODY),
+      "POST /api/user/checkin": { status: 200, body: j({ success: false, message: "请从网站页面发起签到" }) },
+    }));
+    makeDocument({ buttons: [{ text: "立即签到" }], toasts: ["签到成功，获得 ¥10.00"] });
+    const r = await signSite(site, { force: true });
+    resetDom();
+    eq(r.mode, "dom", "went straight to the page");
+    ok(!state.requests.some((q) => q.method === "POST"), "wasted no POST on a captcha-gated site");
+    eq(r.status, STATUS.SUCCESS, "signed via the page");
+  }
+
+  // "立即签到" must match the "签到" pattern — it is 4 chars against a 2-char
+  // keyword, which the length guard has to allow.
+  {
+    makeDocument({ buttons: [{ text: "退出登录" }, { text: "立即签到" }, { text: "钱包管理" }] });
+    const c = await clickCheckin([], ["签到", "check in"], 400);
+    const found = document.querySelectorAll("button").filter((e) => e.clicks > 0);
+    resetDom();
+    ok(c.clicked, "clicked");
+    eq(found.length, 1, "clicked exactly one button");
+    eq(found[0].innerText, "立即签到", "and it was the right one");
+  }
+
+  // "请从网站页面发起签到" is about request origin, not verification.
+  {
+    const r = normalizeSign({
+      ok: true, httpStatus: 200,
+      bodyText: j({ success: false, message: "请从网站页面发起签到" }),
+      ...NEW_API,
+    });
+    eq(r.status, STATUS.PAGE_ONLY, "classified as page-origin-required");
+    ok(r.status !== STATUS.UNKNOWN, "not a generic unknown error");
+    ok(!CAPTCHA_STATUSES.has(r.status), "and not mistaken for a captcha");
+  }
+
+  // PAGE_ONLY on the first rung must abandon the rest of the ladder.
+  {
+    const { site, state } = await setupSite({
+      accessToken: "t",
+      dom: { paths: ["/console/personal"], selectors: [], textPatterns: ["签到"] },
+    });
+    installFetch(state, routerFor({
+      "POST /api/user/checkin": { status: 200, body: j({ success: false, message: "请从网站页面发起签到" }) },
+    }));
+    makeDocument({ buttons: [{ text: "立即签到" }], toasts: ["签到成功"] });
+    const r = await signSite(site, { force: true, checkStatusFirst: false });
+    resetDom();
+    eq(r.status, STATUS.SUCCESS, "recovered via the page");
+    const posts = state.requests.filter((q) => q.method === "POST").length;
+    eq(posts, 1, "tried the API exactly once, not three times");
+  }
+
+  // The mislabel that actually happened: a site with a working check-in button
+  // reported as 无签到 because the button was on an unprobed path.
+  {
+    const { site, state } = await setupSite({ accessToken: "t" });
+    installFetch(state, routerFor({
+      "POST /api/user/checkin": { status: 200, body: j({ success: false, message: "请从网站页面发起签到" }) },
+    }));
+    // Button present, and /console/personal is in the default preset paths.
+    makeDocument({ buttons: [{ text: "立即签到" }], toasts: ["签到成功，获得 ¥10.00"] });
+    const r = await signSite(site, { force: true, checkStatusFirst: false });
+    resetDom();
+    ok(r.status !== STATUS.NOT_SUPPORTED, "no longer mislabelled as 无签到", r.status);
+    eq(r.status, STATUS.SUCCESS, "found the button on a personal-centre path");
+  }
+
+  // Balance parsing for this site's quota scale (¥220 at 500000/unit).
+  {
+    eq(formatQuota(110000000, 0), "$220.00", "quota 110000000 matches the ¥220.00 shown on the site");
+  }
+}
+
+group("signer — must never fabricate success from a click");
+{
+  const DOMP = { paths: ["/console/personal"], selectors: [], textPatterns: ["签到"] };
+  const STATUS_NOT_SIGNED = {
+    success: true,
+    data: { captcha_enabled: true, enabled: true, stats: { checked_in_today: false } },
+  };
+  const STATUS_SIGNED = {
+    success: true,
+    data: { captcha_enabled: true, enabled: true, stats: { checked_in_today: true } },
+  };
+
+  // The exact bug that shipped: clicked, no toast, and it claimed success while
+  // the site had not recorded anything.
+  {
+    const { site, state } = await setupSite({ dom: DOMP });
+    installFetch(state, routerFor({ "GET /api/user/checkin": requireAuth(STATUS_NOT_SIGNED) }));
+    makeDocument({ buttons: [{ text: "立即签到" }] }); // click yields no toast
+    const r = await signSite(site, { force: true, solveTimeoutMs: 1500 });
+    resetDom();
+    ok(r.status !== STATUS.SUCCESS, "a bare click is not success", r.status);
+    ok(/仍未签到|无法确认/.test(r.message), "says plainly it could not confirm", r.message);
+    eq((await storage.getSite(site.id)).lastSignedDate, "", "did NOT mark today as signed");
+  }
+
+  // Same click, but the site confirms it landed — then it is success.
+  {
+    const { site, state } = await setupSite({ dom: DOMP });
+    let signed = false;
+    installFetch(state, async (req) => {
+      const p = new URL(req.url).pathname;
+      if (p === "/api/user/checkin" && req.method === "GET") {
+        return { status: 200, body: j(signed ? STATUS_SIGNED : STATUS_NOT_SIGNED) };
+      }
+      return { status: 404, body: "no" };
+    });
+    const h = makeDocument({ buttons: [{ text: "立即签到", onClick: () => { signed = true; } }] });
+    void h;
+    const r = await signSite(site, { force: true, solveTimeoutMs: 1500 });
+    resetDom();
+    eq(r.status, STATUS.SUCCESS, "confirmed by the status route");
+    ok(/站点确认/.test(r.message), "message credits the site, not the click", r.message);
+    eq((await storage.getSite(site.id)).lastSignedDate, storage.today(), "marked signed");
+  }
+
+  // A native image captcha opening on click must be detected and reported.
+  {
+    const { site, state } = await setupSite({ dom: DOMP });
+    installFetch(state, routerFor({ "GET /api/user/checkin": requireAuth(STATUS_NOT_SIGNED) }));
+    makeDocument({
+      buttons: [{ text: "立即签到" }],
+      elements: [
+        { tag: "img", src: "/api/captcha/img?id=abc", width: 120, height: 44 },
+        { tag: "input", type: "text", name: "captcha_code", width: 140, height: 32 },
+      ],
+    });
+    const r = await signSite(site, { force: true, solveTimeoutMs: 1500 });
+    resetDom();
+    eq(r.status, STATUS.CAPTCHA_MANUAL, "reported as needing manual entry");
+    eq(r.challenge?.vendor, "native", "vendor recorded as site-native");
+    ok(state.activatedTabs.length >= 1, "brought forward for the user");
+    eq((await storage.getSite(site.id)).lastSignedDate, "", "did not mark as signed");
+  }
+
+  // A data: URI captcha with no telltale attributes, inside a modal.
+  {
+    makeDocument({
+      elements: [
+        {
+          tag: "div",
+          attrs: { role: "dialog" },
+          width: 420,
+          height: 260,
+          children: [
+            { tag: "img", src: "data:image/png;base64,iVBORw0KGgo=", width: 110, height: 40 },
+            { tag: "input", type: "text", width: 140, height: 32 },
+          ],
+        },
+      ],
+    });
+    const c = await classifyChallenge(500);
+    resetDom();
+    eq(c.kind, "image", "caught by the image+input pairing");
+    eq(c.vendor, "native", "vendor native");
+  }
+
+  // A captcha input alone (image served as CSS background) still counts.
+  {
+    makeDocument({
+      elements: [{ tag: "input", type: "text", attrs: { placeholder: "请输入验证码" }, width: 140, height: 32 }],
+    });
+    const c = await classifyChallenge(500);
+    resetDom();
+    eq(c.kind, "image", "placeholder alone is enough evidence");
+  }
+
+  // An ordinary page with a text box must NOT be read as a captcha.
+  {
+    makeDocument({
+      buttons: [{ text: "立即签到" }],
+      elements: [{ tag: "input", type: "text", attrs: { placeholder: "搜索模型" }, width: 200, height: 32 }],
+    });
+    const c = await classifyChallenge(500);
+    resetDom();
+    eq(c.kind, "none", "a search box is not a captcha");
+  }
+}
+
 group("signer — fetchSelf / balance");
 {
   const { site, state } = await setupSite({ accessToken: "t" });
@@ -353,6 +654,156 @@ group("dom-sign — clickCheckin against a real-ish DOM");
   }
 }
 
+group("classifyChallenge — telling 'needs a human' from 'has a widget'");
+{
+  const TS_SRC = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2/av0/0/k";
+
+  // The reported case: interactive Turnstile, checkbox rendered and unticked.
+  {
+    makeDocument({ turnstile: true, title: "控制台" });
+    const c = await classifyChallenge(400);
+    resetDom();
+    eq(c.kind, "checkbox", "visible unticked Turnstile needs one gesture");
+    eq(c.vendor, "turnstile", "vendor identified");
+    ok(/300x65/.test(c.detail), "reported the widget size", c.detail);
+  }
+
+  // Same widget, but already cleared — must NOT be flagged.
+  {
+    const h = makeDocument({ turnstile: true });
+    h.solveChallenge();
+    const c = await classifyChallenge(400);
+    resetDom();
+    eq(c.kind, "passed", "a filled response token means cleared");
+    eq(c.vendor, "turnstile", "vendor still identified");
+  }
+
+  // Invisible Turnstile: iframe present but zero-sized. No human needed.
+  {
+    makeDocument({ elements: [{ tag: "iframe", src: TS_SRC, width: 0, height: 0 }] });
+    const c = await classifyChallenge(400);
+    resetDom();
+    eq(c.kind, "passive", "zero-sized widget is invisible mode, not a blocker");
+  }
+
+  // reCAPTCHA v3 badge only.
+  {
+    makeDocument({ elements: [{ tag: "div", className: "grecaptcha-badge", width: 70, height: 60 }] });
+    const c = await classifyChallenge(400);
+    resetDom();
+    eq(c.kind, "passive", "v3 badge needs no interaction");
+    eq(c.vendor, "recaptcha-v3", "identified as v3");
+  }
+
+  // Second screenshot's class: an image challenge is open.
+  {
+    makeDocument({
+      elements: [
+        { tag: "iframe", src: "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha-challenge.html#frame=challenge", width: 400, height: 520 },
+      ],
+    });
+    const c = await classifyChallenge(400);
+    resetDom();
+    eq(c.kind, "image", "expanded hCaptcha challenge needs real work");
+    eq(c.vendor, "hcaptcha", "vendor identified");
+  }
+
+  // reCAPTCHA bframe only counts when actually expanded.
+  {
+    makeDocument({ elements: [{ tag: "iframe", src: "https://www.google.com/recaptcha/api2/bframe?k=x", width: 400, height: 8 }] });
+    let c = await classifyChallenge(400);
+    resetDom();
+    ok(c.kind !== "image", "collapsed bframe is not an image challenge", c.kind);
+
+    makeDocument({ elements: [{ tag: "iframe", src: "https://www.google.com/recaptcha/api2/bframe?k=x", width: 400, height: 580 }] });
+    c = await classifyChallenge(400);
+    resetDom();
+    eq(c.kind, "image", "expanded bframe is");
+  }
+
+  // Full-page Cloudflare interstitial.
+  {
+    makeDocument({ elements: [{ tag: "div", id: "challenge-running", width: 400, height: 200 }] });
+    let c = await classifyChallenge(400);
+    resetDom();
+    eq(c.kind, "interstitial", "detected by element id");
+
+    makeDocument({ title: "Just a moment..." });
+    c = await classifyChallenge(400);
+    resetDom();
+    eq(c.kind, "interstitial", "detected by page title");
+    eq(c.vendor, "cloudflare", "vendor identified");
+  }
+
+  // Site's own image captcha.
+  {
+    makeDocument({
+      elements: [
+        { tag: "img", src: "/api/captcha?t=123", width: 120, height: 40 },
+        { tag: "input", type: "text", name: "captcha_code", width: 120, height: 30 },
+      ],
+    });
+    const c = await classifyChallenge(400);
+    resetDom();
+    eq(c.kind, "image", "hand-rolled image captcha");
+    eq(c.vendor, "native", "reported as site-native");
+    ok(/输入框/.test(c.detail), "noticed the input field", c.detail);
+  }
+
+  // Geetest slider vs puzzle.
+  {
+    makeDocument({ elements: [{ tag: "div", className: "geetest_slider_button", width: 40, height: 40 }] });
+    let c = await classifyChallenge(400);
+    resetDom();
+    eq(c.kind, "checkbox", "geetest slider is one gesture");
+    eq(c.vendor, "geetest", "vendor identified");
+
+    makeDocument({ elements: [{ tag: "div", className: "geetest_panel_box", width: 300, height: 300 }] });
+    c = await classifyChallenge(400);
+    resetDom();
+    eq(c.kind, "image", "geetest puzzle panel needs real work");
+  }
+
+  // Clean page: nothing at all.
+  {
+    makeDocument({ buttons: [{ text: "签到" }], title: "控制台" });
+    const c = await classifyChallenge(400);
+    resetDom();
+    eq(c.kind, "none", "no captcha on a clean page");
+  }
+
+  // A container that never boots must be treated as absent, not as a blocker.
+  {
+    makeDocument({ elements: [{ tag: "div", className: "cf-turnstile", width: 300, height: 65 }] });
+    const c = await classifyChallenge(700);
+    resetDom();
+    eq(c.kind, "none", "empty container that never loads is not 'needs human'");
+  }
+}
+
+group("waitForSolve");
+{
+  // Resolves as soon as the token appears.
+  {
+    const h = makeDocument({ turnstile: true });
+    setTimeout(() => h.solveChallenge(), 700);
+    const r = await waitForSolve(6000);
+    resetDom();
+    ok(r.solved, "noticed the human finished");
+    eq(r.vendor, "turnstile", "vendor reported");
+    ok(r.waitedMs >= 500 && r.waitedMs < 4000, "returned promptly after solving", `${r.waitedMs}ms`);
+  }
+
+  // Times out cleanly when nobody acts.
+  {
+    makeDocument({ turnstile: true });
+    const r = await waitForSolve(1200);
+    resetDom();
+    ok(!r.solved, "timed out");
+    ok(r.waitedMs >= 1000, "waited the full window", `${r.waitedMs}ms`);
+  }
+}
+
 group("signer — DOM escalation");
 {
   // API says 404, so the ladder skips straight to clicking the page.
@@ -370,21 +821,123 @@ group("signer — DOM escalation");
   eq(state.removedTabs.length, state.createdTabs.length, "closed every tab it opened");
 }
 
-group("signer — turnstile handling");
+group("signer — captcha handling end to end");
 {
-  const { site, state } = await setupSite({
-    accessToken: "t",
-    dom: { paths: ["/"], selectors: [], textPatterns: ["签到"] },
-  });
-  installFetch(state, routerFor({
-    "POST /api/user/checkin": { status: 403, body: j({ success: false, message: "Turnstile 校验失败" }) },
-  }));
-  makeDocument({ buttons: [{ text: "登录", tag: "button" }], turnstile: true });
-  const r = await signSite(site);
-  resetDom();
-  eq(r.status, STATUS.TURNSTILE, "surfaced as needing a human");
-  ok(state.activatedTabs.length >= 1, "brought the tab to the front for the user");
-  eq(state.removedTabs.length, 0, "left the tab open so the captcha can be solved");
+  const DOM1 = { paths: ["/"], selectors: [], textPatterns: ["签到"] };
+
+  // Checkbox Turnstile, nobody clicks: classified, promoted, tab left open.
+  {
+    const { site, state } = await setupSite({ accessToken: "t", dom: DOM1 });
+    installFetch(state, routerFor({
+      "POST /api/user/checkin": { status: 403, body: j({ success: false, message: "Turnstile 校验失败" }) },
+    }));
+    makeDocument({ buttons: [{ text: "签到" }], turnstile: true });
+    const r = await signSite(site, { solveTimeoutMs: 1500 });
+    resetDom();
+    eq(r.status, STATUS.CAPTCHA_CLICK, "classified as one-gesture, not generic");
+    ok(state.activatedTabs.length >= 1, "brought the tab forward for the user");
+    eq(state.removedTabs.length, 0, "left the tab open to be solved");
+    eq(r.challenge?.vendor, "turnstile", "recorded the vendor");
+    eq(r.challenge?.kind, "checkbox", "recorded the kind");
+    const saved = await storage.getSite(site.id);
+    eq(saved.challenge?.kind, "checkbox", "persisted the marker on the site");
+  }
+
+  // The payoff: user clicks the box, extension finishes the check-in itself.
+  {
+    const { site, state } = await setupSite({ accessToken: "t", dom: DOM1 });
+    installFetch(state, routerFor({
+      "POST /api/user/checkin": { status: 403, body: j({ success: false, message: "Turnstile token 为空" }) },
+    }));
+    const h = makeDocument({ buttons: [{ text: "签到" }], turnstile: true });
+    // A person only ticks the box once the tab is brought forward. Watch for
+    // the promote, then solve — solving earlier would make the classifier see
+    // an already-cleared challenge, which is a different case entirely.
+    const watcher = setInterval(() => {
+      if (state.activatedTabs.length > 0) {
+        clearInterval(watcher);
+        h.solveChallenge();
+        h.addToast("签到成功，获得 10000 额度");
+      }
+    }, 100);
+    const r = await signSite(site, { solveTimeoutMs: 20000 });
+    clearInterval(watcher);
+    resetDom();
+    eq(r.status, STATUS.SUCCESS, "completed after the human ticked the box");
+    ok(/验证已通过/.test(r.message), "said so in the message", r.message);
+    eq(state.removedTabs.length, 1, "closed the tab once done");
+    const saved = await storage.getSite(site.id);
+    eq(saved.challenge, null, "cleared the marker after getting through");
+    eq(saved.lastSignedDate, storage.today(), "recorded today as signed");
+  }
+
+  // Image captcha: never waits for a solve, marks as manual.
+  {
+    const { site, state } = await setupSite({ accessToken: "t", dom: DOM1 });
+    installFetch(state, routerFor({
+      "POST /api/user/checkin": { status: 403, body: j({ success: false, message: "请完成验证码" }) },
+    }));
+    makeDocument({
+      buttons: [{ text: "签到" }],
+      elements: [
+        { tag: "iframe", src: "https://newassets.hcaptcha.com/captcha/v1/x.html#frame=challenge", width: 400, height: 520 },
+      ],
+    });
+    const started = Date.now();
+    const r = await signSite(site, { solveTimeoutMs: 30000 });
+    const took = Date.now() - started;
+    resetDom();
+    eq(r.status, STATUS.CAPTCHA_MANUAL, "classified as needing real work");
+    eq(r.challenge?.vendor, "hcaptcha", "vendor recorded");
+    ok(took < 20000, "did not sit waiting on an unsolvable-by-click challenge", `${took}ms`);
+    eq(state.removedTabs.length, 0, "left it open for the user");
+  }
+
+  // Full-page block.
+  {
+    const { site, state } = await setupSite({ accessToken: "t", dom: DOM1 });
+    installFetch(state, routerFor({
+      "POST /api/user/checkin": { status: 403, body: j({ success: false, message: "captcha required" }) },
+    }));
+    makeDocument({ title: "Just a moment...", elements: [{ tag: "div", id: "challenge-running", width: 400, height: 300 }] });
+    const r = await signSite(site, { solveTimeoutMs: 2000 });
+    resetDom();
+    eq(r.status, STATUS.BLOCKED, "reported as a page-level block");
+    eq(r.challenge?.kind, "interstitial", "kind recorded");
+  }
+
+  // Invisible Turnstile must NOT mark the site: the widget exists but the
+  // check-in simply failed for another reason.
+  {
+    const { site, state } = await setupSite({ accessToken: "t", dom: DOM1 });
+    installFetch(state, routerFor({
+      "POST /api/user/checkin": { status: 403, body: j({ success: false, message: "Turnstile token 为空" }) },
+    }));
+    makeDocument({
+      buttons: [{ text: "签到" }],
+      elements: [{ tag: "iframe", src: "https://challenges.cloudflare.com/x/if/ov2", width: 0, height: 0 }],
+    });
+    const r = await signSite(site, { solveTimeoutMs: 1500 });
+    resetDom();
+    ok(!CAPTCHA_STATUSES.has(r.status), "invisible widget is not reported as needing a human", r.status);
+    const saved = await storage.getSite(site.id);
+    ok(!saved.challenge, "and the site is not marked");
+  }
+
+  // A stale marker from a previous day gets cleared on a clean run.
+  {
+    const { site, state } = await setupSite({
+      accessToken: "t",
+      dom: DOM1,
+      challenge: { kind: "checkbox", vendor: "turnstile", detail: "旧标记", at: Date.now() - 86400000 },
+    });
+    installFetch(state, routerFor({
+      "POST /api/user/checkin": requireAuth({ success: true, message: "签到成功", data: { quota_awarded: 100 } }),
+    }));
+    const r = await signSite(site);
+    eq(r.status, STATUS.SUCCESS, "signed without any captcha");
+    eq((await storage.getSite(site.id)).challenge, null, "stale marker cleared");
+  }
 }
 
 group("readIdentity — reading the user id out of page storage");

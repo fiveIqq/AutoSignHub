@@ -8,7 +8,15 @@ export const STATUS = {
   ALREADY: "already_signed",
   NOT_SUPPORTED: "not_supported",
   AUTH_EXPIRED: "auth_expired",
+  // Kept as the generic "a captcha stopped us" verdict, used when we know a
+  // challenge blocked the request but have not classified it yet.
   TURNSTILE: "turnstile_needed",
+  // Classified outcomes. CLICK is one gesture; MANUAL needs real work.
+  CAPTCHA_CLICK: "captcha_click",
+  CAPTCHA_MANUAL: "captcha_manual",
+  BLOCKED: "page_blocked",
+  // Site requires the check-in to come from its own page; only DOM mode can.
+  PAGE_ONLY: "page_only",
   NETWORK: "network_error",
   UNKNOWN: "unknown_error",
 };
@@ -19,11 +27,33 @@ export const STATUS_LABEL = {
   [STATUS.NOT_SUPPORTED]: "该站点无签到功能",
   [STATUS.AUTH_EXPIRED]: "登录已失效",
   [STATUS.TURNSTILE]: "需要人机验证",
+  [STATUS.CAPTCHA_CLICK]: "需勾选验证",
+  [STATUS.CAPTCHA_MANUAL]: "需手动验证",
+  [STATUS.BLOCKED]: "页面被拦截",
+  [STATUS.PAGE_ONLY]: "需从页面签到",
   [STATUS.NETWORK]: "网络错误",
   [STATUS.UNKNOWN]: "未知结果",
 };
 
+/** Every verdict that means "a human has to do something". */
+export const CAPTCHA_STATUSES = new Set([
+  STATUS.TURNSTILE,
+  STATUS.CAPTCHA_CLICK,
+  STATUS.CAPTCHA_MANUAL,
+  STATUS.BLOCKED,
+]);
+
+/** Verdicts that cannot be resolved by one click — schedule these differently. */
+export const HEAVY_CAPTCHA = new Set([STATUS.CAPTCHA_MANUAL, STATUS.BLOCKED]);
+
 const ALREADY_RE = /已签到|已经签到|重复签到|今日已|already|duplicate|has signed|signed in today/i;
+/**
+ * Some sites refuse any check-in that did not originate from their own page
+ * ("请从网站页面发起签到"). No HTTP transport can satisfy that, so treat it as a
+ * distinct signal that means "go straight to clicking the page" rather than as
+ * a generic failure.
+ */
+const PAGE_ONLY_RE = /请从网站页面|从网站页面发起|请在页面|page.?only|from the website/i;
 const TURNSTILE_RE = /turnstile|captcha|验证码|人机验证|校验失败.*验证/i;
 const DISABLED_RE = /未启用|未开启|not enabled|disabled|功能关闭/i;
 const AUTH_RE = /未登录|请先登录|登录已过期|无权|unauthor|token.*(invalid|expired)|未提供/i;
@@ -119,6 +149,9 @@ export function normalizeSign({ ok, httpStatus, bodyText, family, rewardFields, 
     return { status: STATUS.SUCCESS, message: msg || "签到成功", reward: pickReward(json.data, rewardFields) };
   }
   if (ALREADY_RE.test(msg)) return { status: STATUS.ALREADY, message: msg, reward: null };
+  // Checked before the captcha pattern: "请从网站页面发起签到" is about request
+  // origin, not verification, and the two need different handling.
+  if (PAGE_ONLY_RE.test(msg)) return { status: STATUS.PAGE_ONLY, message: msg, reward: null };
   if (DISABLED_RE.test(msg)) return { status: STATUS.NOT_SUPPORTED, message: msg, reward: null };
   if (TURNSTILE_RE.test(msg)) return { status: STATUS.TURNSTILE, message: msg, reward: null };
   if (AUTH_RE.test(msg)) return { status: STATUS.AUTH_EXPIRED, message: msg, reward: null };

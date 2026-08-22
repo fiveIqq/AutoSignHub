@@ -1,6 +1,6 @@
 import { getSites, today } from "../core/storage.js";
 import { STATUS_LABEL } from "../core/http.js";
-import { badgeFor, formatQuota, hostOf, formatClock } from "../core/format.js";
+import { badgeFor, formatQuota, hostOf, formatClock, challengeLabel } from "../core/format.js";
 
 const $ = (id) => document.getElementById(id);
 const listEl = $("list");
@@ -30,6 +30,10 @@ function rowFor(site) {
   const badge = document.createElement("span");
   badge.className = "badge";
   name.append(badge);
+  // Persistent marker for a confirmed captcha, shown before you click.
+  const chip = document.createElement("span");
+  chip.className = "badge chip-hidden";
+  name.append(chip);
   info.append(name);
 
   const sub = document.createElement("div");
@@ -45,15 +49,26 @@ function rowFor(site) {
   btn.addEventListener("click", () => signOne(site.id));
 
   li.append(info, bal, btn);
-  li._parts = { badge, sub, bal, btn };
+  li._parts = { badge, chip, sub, bal, btn };
   return li;
 }
 
 function paintRow(li, site) {
-  const { badge, sub, bal, btn } = li._parts;
+  const { badge, chip, sub, bal, btn } = li._parts;
   const b = badgeFor(site, today());
   badge.className = "badge " + b.cls;
   badge.textContent = b.text;
+
+  const ch = challengeLabel(site.challenge);
+  if (ch) {
+    chip.className = "badge " + ch.cls;
+    chip.textContent = ch.manual ? ch.text : ch.text + " 需你点";
+    chip.title = ch.detail ? `上次遇到：${ch.detail}` : "";
+  } else {
+    chip.className = "badge chip-hidden";
+    chip.textContent = "";
+    chip.title = "";
+  }
 
   if (pending.has(site.id)) {
     sub.textContent = "签到中…";

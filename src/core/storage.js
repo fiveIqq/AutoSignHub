@@ -12,6 +12,9 @@ export const DEFAULT_SETTINGS = {
   notify: true,
   concurrency: 3, // API-mode parallelism; DOM mode is always serial
   timeoutMs: 20000,
+  // How long to leave a promoted tab waiting for you to clear a checkbox
+  // captcha before giving up and moving on.
+  solveTimeoutMs: 90000,
   storeTokens: true, // when false, never persist access tokens (cookie/in-page only)
 };
 
@@ -42,6 +45,9 @@ export function makeSite(fields = {}) {
     lastSignedDate: "", // YYYY-MM-DD, only set on success/already
     lastRunAt: 0,
     lastModeUsed: "",
+    // { kind, vendor, detail, at } once a check-in actually concluded on a
+    // captcha. Cleared whenever a run gets through without one.
+    challenge: null,
     balance: null, // { quota, used, username } or null
     balanceAt: 0,
     ...fields,

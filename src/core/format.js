@@ -9,9 +9,49 @@ export const BADGE = {
   [STATUS.NOT_SUPPORTED]: { cls: "warn", text: "无签到" },
   [STATUS.AUTH_EXPIRED]: { cls: "err", text: "需登录" },
   [STATUS.TURNSTILE]: { cls: "warn", text: "需验证" },
+  [STATUS.CAPTCHA_CLICK]: { cls: "warn", text: "点一下" },
+  [STATUS.CAPTCHA_MANUAL]: { cls: "err", text: "需手动" },
+  [STATUS.BLOCKED]: { cls: "err", text: "被拦截" },
   [STATUS.NETWORK]: { cls: "err", text: "网络错误" },
   [STATUS.UNKNOWN]: { cls: "err", text: "失败" },
 };
+
+/** Vendor/kind shown as a persistent site marker, e.g. "Turnstile 勾选". */
+const VENDOR_LABEL = {
+  turnstile: "Turnstile",
+  hcaptcha: "hCaptcha",
+  recaptcha: "reCAPTCHA",
+  "recaptcha-v3": "reCAPTCHA v3",
+  geetest: "极验",
+  native: "站点自带",
+  cloudflare: "Cloudflare",
+};
+
+const KIND_LABEL = {
+  checkbox: "勾选",
+  image: "图形",
+  interstitial: "整页拦截",
+  passive: "隐形",
+  passed: "自动通过",
+};
+
+/**
+ * Render a site's recorded challenge, or null when it has none. Only ever
+ * called with a challenge the signer actually confirmed — a widget merely
+ * being present on the page does not produce one.
+ */
+export function challengeLabel(challenge) {
+  if (!challenge || !challenge.kind) return null;
+  const vendor = VENDOR_LABEL[challenge.vendor] || challenge.vendor || "验证";
+  const kind = KIND_LABEL[challenge.kind] || challenge.kind;
+  const manual = challenge.kind === "image" || challenge.kind === "interstitial";
+  return {
+    text: `${vendor} ${kind}`,
+    cls: manual ? "err" : "warn",
+    manual,
+    detail: challenge.detail || "",
+  };
+}
 
 export function badgeFor(site, todayStr) {
   if (!site.lastStatus) return { cls: "", text: "未签到" };
